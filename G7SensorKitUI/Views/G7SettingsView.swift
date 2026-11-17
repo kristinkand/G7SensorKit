@@ -72,27 +72,27 @@ struct G7SettingsView: View {
                 }
             }
 
-            if viewModel.sessionMode == .direct {
-                calibrationSection
+            // Eavesdropping always has the Dexcom app notice to show here.
+            if hasSensor || viewModel.sessionMode == .eavesdropping {
+                sensorSection
             }
-
-            sensorSection
             sessionSection
             previousSensorSection
 
-            // Passive (eavesdropping) mode has no settings screen of its own
-            // for the Bluetooth link, since the Dexcom app owns it; direct
-            // mode's connection state is already on the sensor card above.
-            if viewModel.sessionMode == .eavesdropping {
-                Section("Bluetooth") {
-                    if viewModel.scanning {
-                        HStack {
-                            Text(LocalizedString("Scanning", comment: "title for g7 settings connection status when scanning"))
-                            Spacer()
-                            SwiftUI.ProgressView()
-                        }
-                    } else if viewModel.connected {
+            Section("Bluetooth") {
+                if viewModel.scanning {
+                    HStack {
+                        Text(LocalizedString("Scanning", comment: "title for g7 settings connection status when scanning"))
+                        Spacer()
+                        SwiftUI.ProgressView()
+                    }
+                } else {
+                    if viewModel.connected {
                         Text(LocalizedString("Connected", comment: "title for g7 settings connection status when connected"))
+                    } else if viewModel.sessionMode == .direct {
+                        // The sensor drops the link between readings; a spinner
+                        // here would spin ~95% of the time and read as broken.
+                        Text(LocalizedString("Waiting for next reading", comment: "title for g7 settings connection status between readings in direct mode"))
                     } else {
                         HStack {
                             Text(LocalizedString("Connecting", comment: "title for g7 settings connection status when connecting"))
@@ -100,15 +100,14 @@ struct G7SettingsView: View {
                             SwiftUI.ProgressView()
                         }
                     }
-                    if let lastConnect = viewModel.lastConnect {
-                        LabeledValueView(label: LocalizedString("Last Connect", comment: "title for g7 settings row showing sensor last connect time"),
-                                         value: timeFormatter.string(from: lastConnect))
-                    }
-                    if !viewModel.scanning {
-                        Button("Scan for new sensor", action: viewModel.scanForNewSensor)
-                    }
                 }
+                if let lastConnect = viewModel.lastConnect {
+                    LabeledValueView(label: LocalizedString("Last Connect", comment: "title for g7 settings row showing sensor last connect time"),
+                                     value: timeFormatter.string(from: lastConnect))
+                }
+            }
 
+            if viewModel.sessionMode == .eavesdropping {
                 Section () {
                     Button(LocalizedString("Open Dexcom App", comment:"Opens the dexcom G7 app to allow users to manage active sensors"), action: {
                         G7DexcomApp.open()
@@ -121,12 +120,23 @@ struct G7SettingsView: View {
             }
 
             if viewModel.sessionMode == .direct {
+                if hasSensor {
+                    calibrationSection
+                }
                 shareSection
             }
 
             Section () {
-                if viewModel.sessionMode == .direct {
+                switch viewModel.sessionMode {
+                case .direct:
+                    Button(LocalizedString("Pair New Sensor", comment: "Button title in settings to pair a replacement sensor"), action: pairNewSensor)
                     Button(LocalizedString("Use with the Dexcom App Instead", comment: "Button title in settings to go back to reading through the Dexcom app"), action: { showingDexcomAppModeConfirmation = true })
+                case .eavesdropping:
+                    if !self.viewModel.scanning {
+                        Button("Scan for new sensor", action: {
+                            self.viewModel.scanForNewSensor()
+                        })
+                    }
                 }
 
                 if viewModel.sensorName != nil {
@@ -260,93 +270,98 @@ struct G7SettingsView: View {
             }
             Button(LocalizedString("Pair Sensor Directly", comment: "Button title in settings to upgrade an eavesdropping session to direct pairing"), action: pairCurrentSensor)
             }
-            G7SensorIdentityRows(
-                model: viewModel.sensorModelName,
-                name: viewModel.sensorName,
-                serialNumber: viewModel.serialNumber,
-                // The applicator gets thrown away; this is where the code
-                // lives afterwards, for pairing the same sensor elsewhere.
-                pairingCode: viewModel.sessionMode == .direct ? viewModel.pairingCode : nil
-            )
+            if hasSensor {
+                G7SensorIdentityRows(
+                    model: viewModel.sensorModelName,
+                    name: viewModel.sensorName,
+                    serialNumber: viewModel.serialNumber,
+                    // The applicator gets thrown away; this is where the code
+                    // lives afterwards, for pairing the same sensor elsewhere.
+                    pairingCode: viewModel.sessionMode == .direct ? viewModel.pairingCode : nil
+                )
+            }
         }
     }
 
-    /// When the current sensor's session started, was paired, and expires,
-    /// and the actions to end or replace it. Eavesdropping mode has none of
-    /// this until a sensor is actually being followed, so the section itself
-    /// (header included) is skipped rather than left floating and empty.
+    /// The current session's dates and the pairing action. Skipped while
+    /// eavesdropping until there is a session to show.
     @ViewBuilder
     private var sessionSection: some View {
         if viewModel.activatedAt != nil || viewModel.pairedAt != nil || viewModel.sessionMode == .direct {
-        Section(header: Text(LocalizedString("Session", comment: "Section header for the current sensor's session dates"))) {
-            if let activatedAt = viewModel.activatedAt {
-                LabeledValueView(
-                    label: LocalizedString("Sensor Start", comment: "title for g7 settings row showing sensor start time"),
-                    value: timeFormatter.string(from: activatedAt)
-                )
-            }
-            if let pairedAt = viewModel.pairedAt {
-                LabeledValueView(
-                    label: LocalizedString("Paired", comment: "Row label for when the sensor was paired"),
-                    value: timeFormatter.string(from: pairedAt)
-                )
-            }
-            if let activatedAt = viewModel.activatedAt {
-                LabeledValueView(
-                    label: LocalizedString("Grace Period End", comment: "title for g7 settings row showing sensor grace period end time"),
-                    value: timeFormatter.string(from: activatedAt.addingTimeInterval(viewModel.lifetime + G7Sensor.gracePeriod))
-                )
-                LabeledValueView(
-                    label: LocalizedString("Worn For", comment: "Row label for how long the current sensor has been worn so far"),
-                    value: sessionLengthFormatter.string(from: Date().timeIntervalSince(activatedAt)) ?? ""
-                )
-            }
-            if viewModel.sessionMode == .direct {
-                Button(action: pairNewSensor) {
-                    Label(LocalizedString("Pair New Sensor", comment: "Button title in settings to pair a replacement sensor"), systemImage: "plus.circle.fill")
-                        .font(.headline)
-                }
-            }
-            if let next = viewModel.nextSensor {
-                LabeledValueView(
-                    label: LocalizedString("Next Sensor", comment: "Row label for a sensor paired while the current one still reads"),
-                    value: String(
-                        format: next.failedAt != nil
-                            ? LocalizedString("%1$@ failed", comment: "Next sensor row value after it reported a failure (1: sensor name)")
-                            : next.latestReading?.algorithmState.isInWarmup == true
-                            ? LocalizedString("%1$@ warming up", comment: "Next sensor row value while it warms up (1: sensor name)")
-                            : LocalizedString("%1$@ takes over once warmed up", comment: "Next sensor row value before its first reading (1: sensor name)"),
-                        next.sensorID
+            Section(header: Text(LocalizedString("Session", comment: "Section header for the current sensor's session dates"))) {
+                if let activatedAt = viewModel.activatedAt {
+                    LabeledValueView(
+                        label: LocalizedString("Sensor Start", comment: "title for g7 settings row showing sensor start time"),
+                        value: timeFormatter.string(from: activatedAt)
                     )
-                )
-                Button(role: .destructive, action: { showingDiscardNextConfirmation = true }) {
-                    Text(LocalizedString("Discard Next Sensor", comment: "Button to drop the sensor paired to take over"))
                 }
-            }
+                if let pairedAt = viewModel.pairedAt {
+                    LabeledValueView(
+                        label: LocalizedString("Paired", comment: "Row label for when the sensor was paired"),
+                        value: timeFormatter.string(from: pairedAt)
+                    )
+                }
+                if let activatedAt = viewModel.activatedAt {
+                    LabeledValueView(
+                        label: LocalizedString("Sensor Expiration", comment: "title for g7 settings row showing sensor expiration time"),
+                        value: timeFormatter.string(from: activatedAt.addingTimeInterval(viewModel.lifetime))
+                    )
+                    LabeledValueView(
+                        label: LocalizedString("Grace Period End", comment: "title for g7 settings row showing sensor grace period end time"),
+                        value: timeFormatter.string(from: activatedAt.addingTimeInterval(viewModel.lifetime + G7Sensor.gracePeriod))
+                    )
+                    LabeledValueView(
+                        label: LocalizedString("Worn For", comment: "Row label for how long the current sensor has been worn so far"),
+                        value: sessionLengthFormatter.string(from: Date().timeIntervalSince(activatedAt)) ?? ""
+                    )
+                }
+                if viewModel.sessionMode == .direct {
+                    if viewModel.needsNewSensor {
+                        // The one thing to do now; the same button also lives at
+                        // the bottom of the screen, but this is where the eye lands
+                        // after tapping an "expired" status.
+                        Button(action: pairNewSensor) {
+                            Label(LocalizedString("Pair New Sensor", comment: "Button title in settings to pair a replacement sensor"), systemImage: "plus.circle.fill")
+                                .font(.headline)
+                        }
+                    }
+                    if let failure = viewModel.lastAuthenticationFailure {
+                        warning(
+                            title: LocalizedString("Sensor Refused Connection", comment: "Title of the settings warning after the sensor refused authentication"),
+                            message: failure + (viewModel.lastAuthenticationFailureDate.map { " (" + timeFormatter.string(from: $0) + ")" } ?? ""),
+                            style: .critical
+                        )
+                    }
+                    if viewModel.isDexcomAppInstalled {
+                        warning(
+                            title: String(format: LocalizedString("Stop the %@ App", comment: "Title of the settings warning when a Dexcom app is installed in direct mode (1: app name)"), G7DexcomApp.installedAppNames),
+                            message: String(format: LocalizedString("%1$@ is connected to the sensor directly and does not need the %2$@ app. A sensor works with only one app at a time, so it will take readings away for as long as it is on this phone. Delete it, or offload it under Settings, General, iPhone Storage.", comment: "Body of the settings warning when a Dexcom app is installed in direct mode (1: appName, 2: Dexcom app name)"), appName, G7DexcomApp.installedAppNames),
+                            style: .critical
+                        )
+                    }
 
-            if viewModel.sessionMode == .direct {
-                if let failure = viewModel.lastAuthenticationFailure {
-                    warning(
-                        title: LocalizedString("Sensor Refused Connection", comment: "Title of the settings warning after the sensor refused authentication"),
-                        message: failure + (viewModel.lastAuthenticationFailureDate.map { " (" + timeFormatter.string(from: $0) + ")" } ?? ""),
-                        style: .critical
-                    )
                 }
-                if viewModel.isDexcomAppInstalled {
-                    warning(
-                        title: String(format: LocalizedString("Stop the %@ App", comment: "Title of the settings warning when a Dexcom app is installed in direct mode (1: app name)"), G7DexcomApp.installedAppNames),
-                        message: String(format: LocalizedString("%1$@ is connected to the sensor directly and does not need the %2$@ app. A sensor works with only one app at a time, so it will take readings away for as long as it is on this phone. Delete it, or offload it under Settings, General, iPhone Storage.", comment: "Body of the settings warning when a Dexcom app is installed in direct mode (1: appName, 2: Dexcom app name)"), appName, G7DexcomApp.installedAppNames),
-                        style: .critical
+                if let next = viewModel.nextSensor {
+                    LabeledValueView(
+                        label: LocalizedString("Next Sensor", comment: "Row label for a sensor paired while the current one still reads"),
+                        value: String(
+                            format: next.failedAt != nil
+                                ? LocalizedString("%1$@ failed", comment: "Next sensor row value after it reported a failure (1: sensor name)")
+                                : next.latestReading?.algorithmState.isInWarmup == true
+                                ? LocalizedString("%1$@ warming up", comment: "Next sensor row value while it warms up (1: sensor name)")
+                                : LocalizedString("%1$@ takes over once warmed up", comment: "Next sensor row value before its first reading (1: sensor name)"),
+                            next.sensorID
+                        )
                     )
+                    Button(role: .destructive, action: { showingDiscardNextConfirmation = true }) {
+                        Text(LocalizedString("Discard Next Sensor", comment: "Button to drop the sensor paired to take over"))
+                    }
                 }
-
             }
-        }
         }
     }
 
-    /// A link to the sensor before this one, in its own unheaded section so
-    /// it reads as a single row rather than a tail on the session's details.
+    /// A link to the sensor before this one, in its own unheaded section.
     @ViewBuilder
     private var previousSensorSection: some View {
         if let previousSensor = viewModel.previousSensor {
@@ -560,6 +575,12 @@ struct G7SettingsView: View {
                 ]
             )
         }
+    }
+
+    /// Whether a sensor is known: not before a pairing has found one, nor
+    /// while eavesdropping waits for one.
+    private var hasSensor: Bool {
+        viewModel.sensorName != nil
     }
 
     /// Whether the session is over and the sensor needs replacing: the card
