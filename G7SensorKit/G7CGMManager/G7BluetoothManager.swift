@@ -224,6 +224,10 @@ class G7BluetoothManager: NSObject {
 
     let managerQueue = DispatchQueue(label: "com.loudnate.CGMBLEKit.bluetoothManagerQueue", qos: .unspecified)
 
+    /// A restore's connect may have been dropped before the central powered on: the first scan once it is powered on
+    /// connects again (#134). Confined to `managerQueue`.
+    private var restoredConnectUnconfirmed = false
+
     /// Whether a `.poweredOn` recheck is already pending. Confined to `managerQueue`.
     private var poweredOnRecheckScheduled = false
 
@@ -414,10 +418,17 @@ class G7BluetoothManager: NSObject {
             return
         }
 
-        // Leave a pending (delayed) reconnect alone; a plain connect now could land in the advertising tail.
-        guard currentState != .connecting else {
+        // Leave a pending (delayed) reconnect alone; a plain connect now could land in the advertising tail. Not the
+        // connect of a restore: issued before the central powered on, CoreBluetooth may have dropped it while the
+        // peripheral still shows as connecting, and then nothing wakes the app for the sensor again (Pete Schwamb,
+        // LoopKit/G7SensorKit#134: over two hours without readings on a test phone).
+        guard currentState != .connecting || restoredConnectUnconfirmed else {
             log.default("Not scanning: active peripheral has a connect pending")
             return
+        }
+        if restoredConnectUnconfirmed {
+            restoredConnectUnconfirmed = false
+            reconnectLog("Connecting again after the restore, as the central is powered on")
         }
 
         if let peripheralID = activePeripheralIdentifier, let peripheral = centralManager.retrievePeripherals(withIdentifiers: [peripheralID]).first {
@@ -669,6 +680,7 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
                 + peripherals.map { "\($0.name ?? "unnamed") state=\($0.state.rawValue)" }.joined(separator: ", ")
             log.default("%{public}@", line)
             delegate?.bluetoothManager(self, logEvent: line)
+            restoredConnectUnconfirmed = !peripherals.isEmpty
             for peripheral in peripherals {
                 log.default("Restoring peripheral from state: %{public}@", peripheral.identifier.uuidString)
                 handleDiscoveredPeripheral(peripheral)
