@@ -72,6 +72,19 @@ public class G7CGMManager: CGMManager {
     }
     private let lockedState: Locked<G7CGMManagerState>
 
+    private let lockedUnreliableReadings = Locked<[(date: Date, glucose: UInt16)]>([])
+
+    /// Hands over, once, the live and backfilled readings the sensor marked unreliable, each with its date and value in
+    /// mg/dL.
+    public func takeUnreliableReadings() -> [(date: Date, glucose: UInt16)] {
+        var taken: [(date: Date, glucose: UInt16)] = []
+        _ = lockedUnreliableReadings.mutate { pending in
+            taken = pending
+            pending = []
+        }
+        return taken
+    }
+
     /// Whether this run has taken back a signal-loss alert that an earlier
     /// build may have left scheduled. Done on the first reading, when the
     /// delegate is known to be set.
@@ -1320,6 +1333,7 @@ extension G7CGMManager: G7SensorDelegate {
         }
 
         guard message.hasReliableGlucose else {
+            _ = lockedUnreliableReadings.mutate { $0.append((latestReadingTimestamp, glucose)) }
             updateDelegate(with: .error(AlgorithmError.unreliableState(message.algorithmState)))
             return
         }
@@ -1380,6 +1394,14 @@ extension G7CGMManager: G7SensorDelegate {
                     state.latestReadingTimestamp = newestDate
                 }
             }
+        }
+
+        let unreliable = backfill.compactMap { entry -> (date: Date, glucose: UInt16)? in
+            guard let glucose = entry.glucose, !entry.hasReliableGlucose else { return nil }
+            return (activationDate.addingTimeInterval(TimeInterval(entry.timestamp)), glucose)
+        }
+        if !unreliable.isEmpty {
+            _ = lockedUnreliableReadings.mutate { $0.append(contentsOf: unreliable) }
         }
 
         let unit = LoopUnit.milligramsPerDeciliter
