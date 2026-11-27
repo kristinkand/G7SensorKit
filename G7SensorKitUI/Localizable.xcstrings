@@ -436,6 +436,9 @@
     "%1$@ connects to your G7, ONE+ or Stelo sensor directly. Pair it with the 4-digit code printed on the sensor applicator, and the Dexcom app is not needed." : {
       "comment" : "Descriptive text on G7StartupView (1: appName)"
     },
+    "%1$@ failed" : {
+      "comment" : "Next sensor row value after it reported a failure (1: sensor name)"
+    },
     "%1$@ is connected to the sensor directly and does not need the %2$@ app. A sensor works with only one app at a time, so it will take readings away for as long as it is on this phone. Delete it, or offload it under Settings, General, iPhone Storage." : {
       "comment" : "Body of the settings warning when a Dexcom app is installed in direct mode (1: appName, 2: Dexcom app name)"
     },
@@ -447,6 +450,15 @@
     },
     "%1$@ is reading glucose through the Dexcom app's session, and can keep doing so. If you would rather not depend on the Dexcom app, pair the sensor directly instead: you will need the sensor's 4-digit pairing code, and the Dexcom app has to come off this phone first: delete it, or offload it under Settings, General, iPhone Storage. You can switch back later." : {
       "comment" : "Body of the settings notice offering to pair directly (1: appName)"
+    },
+    "%1$@ takes over now, even if it is still warming up." : {
+      "comment" : "Message of the stop confirmation with a next sensor paired (1: its name)"
+    },
+    "%1$@ takes over once warmed up" : {
+      "comment" : "Next sensor row value before its first reading (1: sensor name)"
+    },
+    "%1$@ warming up" : {
+      "comment" : "Next sensor row value while it warms up (1: sensor name)"
     },
     "%1$@ will let go of the sensor and read through the Dexcom app's session again. Glucose and sensor alerts then come from the Dexcom app, and %1$@ stops uploading to Dexcom Share. You can pair directly again later with the sensor's code." : {
       "comment" : "Message of the confirmation for switching back to the Dexcom app's session (1: appName)"
@@ -1974,6 +1986,15 @@
     "Direct Connection Available (Optional)" : {
       "comment" : "Title of the settings notice offering to pair directly"
     },
+    "Discard" : {
+      "comment" : "Confirmation button to drop the next sensor"
+    },
+    "Discard Next Sensor" : {
+      "comment" : "Button to drop the sensor paired to take over"
+    },
+    "Discard Next Sensor?" : {
+      "comment" : "Title of the confirmation for dropping the next sensor"
+    },
     "Do not let a Dexcom app use this sensor from now on. A sensor works with only one app at a time." : {
       "comment" : "Reminder on the pairing success screen"
     },
@@ -2152,6 +2173,9 @@
     },
     "Entered %1$@, refused by the sensor: %2$@" : {
       "comment" : "Calibration outcome: rejected (1: time entered, 2: the sensor's reason)"
+    },
+    "Failed" : {
+      "comment" : "Row label for when the previous sensor failed"
     },
     "Fingersticks only" : {
       "comment" : "Calibration advice heading: fingersticks only"
@@ -3507,6 +3531,9 @@
     "Next reading in %1$@" : {
       "comment" : "Accessibility label for the countdown to the next G7 reading (1: duration)"
     },
+    "Next Sensor" : {
+      "comment" : "Row label for a sensor paired while the current one still reads"
+    },
     "No sensor" : {
       "comment" : "Watch direct read pairing code status when there is no sensor"
     },
@@ -3755,8 +3782,14 @@
     "Read Before Calibrating" : {
       "comment" : "Button on the calibration entry page that opens the full advice"
     },
+    "Read on Apple Watch" : {
+      "comment" : "Toggle for the watch reading the G7 directly"
+    },
     "Readings adjust gradually" : {
       "comment" : "Calibration advice heading: applying"
+    },
+    "Region" : {
+      "comment" : "Share sign-in server picker label"
     },
     "Relax the muscles at the site. Press the applicator flat against your skin until the clear ring disappears, then press the button." : {
       "comment" : "Apply step 4: insert the sensor"
@@ -5742,6 +5775,9 @@
     "Session ended" : {
       "comment" : "Sensor card label once the session is over"
     },
+    "Session Ended" : {
+      "comment" : "Row label for when the previous sensor's session ended"
+    },
     "Session ended at %@" : {
       "comment" : "Sensor card label once the session is over (1: end time)"
     },
@@ -5921,8 +5957,20 @@
     "Step 7%@ of 7" : {
       "comment" : "Overpatch step counter (1: letter A to E)"
     },
+    "Stop Current Sensor" : {
+      "comment" : "Button to stop reading the current sensor"
+    },
+    "Stop Current Sensor?" : {
+      "comment" : "Title of the confirmation for stopping the current sensor"
+    },
+    "Stop Sensor" : {
+      "comment" : "Confirmation button to stop the current sensor"
+    },
     "Stop the %@ App" : {
       "comment" : "Title of the settings warning when a Dexcom app is installed in direct mode (1: app name)"
+    },
+    "Stopped" : {
+      "comment" : "Row label for when the user stopped the previous sensor"
     },
     "Switch to the Dexcom App" : {
       "comment" : "Confirmation button to switch back to the Dexcom app's session"
@@ -5948,17 +5996,26 @@
     "The box holds the applicator and an overpatch. The applicator inserts the sensor in one press; keep it afterwards, because the pairing code is printed on it." : {
       "comment" : "Apply-sensor screen: box contents and the code"
     },
+    "The current sensor stays in use. Pair the new sensor again to have it take over." : {
+      "comment" : "Message of the confirmation for dropping the next sensor"
+    },
     "The G7 integration raises these itself and delivers them as %1$@ notifications:" : {
       "comment" : "Sensor alerts paragraph of the alerts hand-off page (1: appName)"
     },
     "The meter value is %1$@ from the sensor reading. A gap this large is usually temporary, and calibrating to it makes a large correction that swings the readings the other way once the cause passes. Wait and check again; keep any calibration within %2$@ of the reading, or replace the sensor if the gap stays this large." : {
       "comment" : "Message of the large difference alert (1: difference with unit, 2: recommended limit with unit)"
     },
+    "the reading is too old" : {
+      "comment" : "Calibration refusal reason: stale"
+    },
     "The sensor checks every calibration and can turn one down, for example when the value is too far from its own reading. The settings screen shows whether it was accepted and, if not, why." : {
       "comment" : "Calibration advice: refusals"
     },
     "The sensor connects for a few seconds about every five minutes, and the calibration goes with the next connection. If the sensor has not connected within five minutes, the calibration is dropped and you can enter it again. Until it is sent you can cancel it from the settings screen." : {
       "comment" : "Calibration advice: when it is sent"
+    },
+    "The sensor is no longer read. Pair a new sensor to get readings again." : {
+      "comment" : "Message of the stop confirmation without a next sensor"
     },
     "The sensor may refuse it" : {
       "comment" : "Calibration advice heading: refusals"
@@ -6490,6 +6547,9 @@
     },
     "Waiting for first reading" : {
       "comment" : "G7 Progress bar label after pairing, before the first reading\nSensor card label after pairing, before the first reading"
+    },
+    "Waiting for next reading" : {
+      "comment" : "title for g7 settings connection status between readings in direct mode"
     },
     "Waiting for the first reading to upload." : {
       "comment" : "Dexcom Share status before the first upload"
