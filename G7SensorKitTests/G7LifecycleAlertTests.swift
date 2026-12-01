@@ -258,10 +258,10 @@ class G7LifecycleAlertManagerTests: XCTestCase {
         state.sensorID = "DXCM99"
         state.activatedAt = Date(timeIntervalSinceNow: -3600)
         let manager = makeManager(state: state)
-        let encryption = NSError(domain: CBErrorDomain, code: CBError.Code.encryptionTimedOut.rawValue)
+        let removed = NSError(domain: CBErrorDomain, code: CBError.Code.peerRemovedPairingInformation.rawValue)
 
-        manager.sensor(manager.sensor, didError: encryption)
-        manager.sensor(manager.sensor, didError: encryption)
+        manager.sensor(manager.sensor, didError: removed)
+        manager.sensor(manager.sensor, didError: removed)
         manager.sensor(manager.sensor, didError: NSError(domain: CBErrorDomain, code: CBError.Code.connectionTimeout.rawValue))
         settle()
         XCTAssertEqual(recorder.issued.filter { $0.identifier.alertIdentifier == G7LifecycleAlert.bluetoothBondStale.rawValue }.count, 1)
@@ -270,6 +270,22 @@ class G7LifecycleAlertManagerTests: XCTestCase {
         manager.sensor(manager.sensor, didRead: okReading)
         settle()
         XCTAssertTrue(recorder.retracted.contains { $0.alertIdentifier == G7LifecycleAlert.bluetoothBondStale.rawValue })
+    }
+
+    func testEncryptionTimeoutsWithinOneReadingRaiseNothing() {
+        var state = G7CGMManagerState()
+        state.sessionMode = .direct
+        state.sensorID = "DXCM99"
+        state.activatedAt = Date(timeIntervalSinceNow: -3600)
+        let manager = makeManager(state: state)
+        let encryption = NSError(domain: CBErrorDomain, code: CBError.Code.encryptionTimedOut.rawValue)
+
+        manager.sensor(manager.sensor, didError: encryption)
+        manager.sensor(manager.sensor, didError: encryption)
+        manager.sensor(manager.sensor, didRead: okReading)
+        manager.sensor(manager.sensor, didError: encryption)
+        settle()
+        XCTAssertTrue(recorder.issued.filter { $0.identifier.alertIdentifier == G7LifecycleAlert.bluetoothBondStale.rawValue }.isEmpty)
     }
 
     func testPairingIsAllowedUnlessTheHostSaysOtherwise() {

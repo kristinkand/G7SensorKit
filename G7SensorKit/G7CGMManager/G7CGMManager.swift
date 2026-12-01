@@ -93,6 +93,14 @@ public class G7CGMManager: CGMManager {
     /// The unfinished-pairing alert is up; retracted at the next reading.
     private var pairingUnfinishedAlertPending = false
     private var staleBondAlertPending = false
+    /// The first encryption timeout since the last reading. Timeouts within one reading's window are no stale bond:
+    /// a connect that waited minutes for the sensor, or one while another device holds the sensor's link, can time out
+    /// while encrypting, and the next reading comes as usual. On 1 December the iPhone alerted "Pairing Out of Date"
+    /// at 17:07 (reading 7 s later) and at 17:47 (two timeouts 12 s apart, the watch had just read the sensor; the next
+    /// reading came at 17:52), the watch at 7:02 and on 30 November at 22:12, with 5 days of the sensor left. Only
+    /// timeouts that go on past a whole reading (`staleBondAfter`) without one say so; a removed pairing (14) at once.
+    private var firstEncryptionTimeoutSinceReading: Date?
+    static let staleBondAfter: TimeInterval = 4 * 60
 
     /// Off: a connection without a key doesn't start pairing. On by default; a watch app turns it on only
     /// while it is in front, so the system's pairing request can show.
@@ -1489,8 +1497,13 @@ extension G7CGMManager: G7SensorDelegate {
             }
         }
         if Self.isStaleBond(error), !staleBondAlertPending {
-            staleBondAlertPending = true
-            issueLifecycleAlert(.bluetoothBondStale)
+            let now = Date()
+            let timedOut = (error as NSError).code == CBError.Code.encryptionTimedOut.rawValue
+            if timedOut, firstEncryptionTimeoutSinceReading == nil { firstEncryptionTimeoutSinceReading = now }
+            if !timedOut || now.timeIntervalSince(firstEncryptionTimeoutSinceReading ?? now) >= Self.staleBondAfter {
+                staleBondAlertPending = true
+                issueLifecycleAlert(.bluetoothBondStale)
+            }
         }
         logDeviceCommunication("Sensor error \(error)", type: .error)
     }
@@ -1503,6 +1516,7 @@ extension G7CGMManager: G7SensorDelegate {
             }
             retractLifecycleAlert(.connectionRefused)
         }
+        firstEncryptionTimeoutSinceReading = nil
         if staleBondAlertPending {
             staleBondAlertPending = false
             retractLifecycleAlert(.bluetoothBondStale)
