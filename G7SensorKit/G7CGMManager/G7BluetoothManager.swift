@@ -331,15 +331,6 @@ class G7BluetoothManager: NSObject {
         }
     }
 
-    /// Re-derives the watch's acquisition from the central's own state on a wake; nothing on the phone.
-    func recheckAcquisition() {
-        managerQueue.async {
-            guard self.delegate != nil, self.centralManager.state == .poweredOn,
-                  (self.activePeripheral?.state ?? .disconnected) != .connected else { return }
-            self.acquisitionArm?.recheck()
-        }
-    }
-
     func forgetPeripheral() {
         managerQueue.async {
             self.activePeripheralManager = nil
@@ -466,7 +457,9 @@ class G7BluetoothManager: NSObject {
         }
 
         if let arm = acquisitionArm {
-            arm.scan()
+            // Trio: the wake's check (#110 routes it here through fetchNewDataIfNeeded) also ends a bootstrap pass
+            // the app slept through and renews a request that missed its burst, then scans
+            arm.recheck()
             return
         }
 

@@ -409,7 +409,7 @@ final class G7WatchAcquisition: G7AcquisitionArm {
         watchLog("bootstrap pass over — \(reason)")
         guard reason != "connected" else { return }
         if let p = manager.activePeripheral, p.state == .connecting { central.cancelPeripheralConnection(p); lodged = false; lodgedAt = nil }
-        // Nothing adopted: stand down until the next wake (poweredOn / foreground / the phone's code).
+        // Nothing adopted: stand down until Bluetooth comes on, the app relaunches, or the phone sends a code.
         if manager.activePeripheralIdentifier != nil { scan() }
     }
 }
