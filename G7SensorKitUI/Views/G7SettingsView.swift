@@ -72,6 +72,11 @@ struct G7SettingsView: View {
                 }
             }
 
+            // Calibration right under the sensor card, where it is reached without scrolling (as before #114)
+            if viewModel.sessionMode == .direct, hasSensor {
+                calibrationSection
+            }
+
             // Eavesdropping always has the Dexcom app notice to show here.
             if hasSensor || viewModel.sessionMode == .eavesdropping {
                 sensorSection
@@ -120,9 +125,6 @@ struct G7SettingsView: View {
             }
 
             if viewModel.sessionMode == .direct {
-                if hasSensor {
-                    calibrationSection
-                }
                 shareSection
             }
 
