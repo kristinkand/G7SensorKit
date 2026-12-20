@@ -14,7 +14,6 @@ import CoreBluetooth
 import Foundation
 import os.log
 
-
 enum PeripheralConnectionCommand {
     case connect
     /// Connect to learn which sensor this is; spaced out unless another app has just connected to it.
@@ -26,7 +25,6 @@ enum PeripheralConnectionCommand {
 protocol G7BluetoothManagerDelegate: AnyObject {
     /// A signal-strength reading for a connected peripheral, requested with `readRSSI()`.
     func bluetoothManager(_ manager: G7BluetoothManager, peripheralManager: G7PeripheralManager, didReadRSSI rssi: NSNumber, error: Error?)
-
 
     /**
      Tells the delegate that the bluetooth manager has finished connecting to and discovering all required services of its peripheral
@@ -83,6 +81,9 @@ protocol G7BluetoothManagerDelegate: AnyObject {
     ///   - response: The data received on the backfill characteristic
     func bluetoothManager(_ manager: G7BluetoothManager, didReceiveBackfillResponse response: Data)
 
+    /// A backfill frame, with the link it came on.
+    func bluetoothManager(_ manager: G7BluetoothManager, peripheralManager: G7PeripheralManager, didReceiveBackfillResponse response: Data)
+
     /// Informs the delegate that the bluetooth manager received new data in the authentication characteristic
     ///
     /// - Parameters:
@@ -127,6 +128,9 @@ extension G7BluetoothManagerDelegate {
     func bluetoothManager(_ manager: G7BluetoothManager, didAdoptPeripheral identifier: UUID?) {}
     func bluetoothManagerStatusDidChange(_ manager: G7BluetoothManager) {}
     func bluetoothManagerEarlySubscriptions(_ manager: G7BluetoothManager) -> [CGMServiceCharacteristicUUID] { [] }
+    func bluetoothManager(_ manager: G7BluetoothManager, peripheralManager: G7PeripheralManager, didReceiveBackfillResponse response: Data) {
+        bluetoothManager(manager, didReceiveBackfillResponse: response)
+    }
 }
 
 /// performExpiringActivity, once-only: `onEnd` runs when `wait` elapses, when the system ends the
@@ -136,12 +140,17 @@ func holdProcess(reason: String, upTo wait: TimeInterval, onEnd: @escaping (_ sy
     let gate = DispatchSemaphore(value: 0)
     let once = NSLock(); var done = false
     let end: (Bool) -> Void = { s in once.lock(); let first = !done; done = true; once.unlock(); if first { onEnd(s) } }
+    // Trio: granted before the caller goes on; asked for on another queue, a hold could come too late for a wake
+    // that is ending (26 October 19:55: a hold that never ran, the app suspended for 4.5 minutes)
+    let begun = DispatchSemaphore(value: 0)
     DispatchQueue.global(qos: .userInitiated).async {
         ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
+            begun.signal()
             if expired { end(true); gate.signal(); return }
             _ = gate.wait(timeout: .now() + wait); end(false)
         }
     }
+    _ = begun.wait(timeout: .now() + 0.5)
     return { gate.signal() }
 }
 
@@ -161,6 +170,8 @@ protocol G7AcquisitionArm: AnyObject {
     func restored(_ peripheral: CBPeripheral)
     /// A reading's own sensor timestamp.
     func noteReading(at timestamp: Date)
+    /// Any wake: put acquisition right if a lost callback left nothing standing.
+    func recheck()
     /// The session let go of its sensor (a new sensor, or a forget): drop everything about the old one,
     /// including a request or hold still out for it.
     func sensorForgotten()
@@ -276,7 +287,17 @@ class G7BluetoothManager: NSObject {
     /// the restore identifier, and sharing the central is what lets the
     /// session adopt the connection pairing just authenticated instead of
     /// dropping it and waiting for the sensor's next advertisement.
-    override init() {
+    /// The state-restoration identifier, one per central: the session's, or the standby's that
+    /// follows a next sensor alongside it.
+    let restoreIdentifier: String
+    static let sessionRestoreIdentifier = "com.loudnate.CGMBLEKit"
+
+    override convenience init() {
+        self.init(restoreIdentifier: G7BluetoothManager.sessionRestoreIdentifier)
+    }
+
+    init(restoreIdentifier: String) {
+        self.restoreIdentifier = restoreIdentifier
         super.init()
 
         managerQueue.sync {
@@ -293,7 +314,7 @@ class G7BluetoothManager: NSObject {
     /// restoration option, which raises an exception outside an app with the
     /// bluetooth-central background mode.
     func makeCentralManager(queue: DispatchQueue) -> CBCentralManager {
-        return CBCentralManager(delegate: self, queue: queue, options: [CBCentralManagerOptionRestoreIdentifierKey: "com.loudnate.CGMBLEKit"])
+        return CBCentralManager(delegate: self, queue: queue, options: [CBCentralManagerOptionRestoreIdentifierKey: restoreIdentifier])
     }
 
     // MARK: - Actions
@@ -434,7 +455,9 @@ class G7BluetoothManager: NSObject {
         }
 
         if let arm = acquisitionArm {
-            arm.scan()
+            // Trio: the wake's check (#110 routes it here through fetchNewDataIfNeeded) also ends a bootstrap pass
+            // the app slept through and renews a request that missed its burst, then scans
+            arm.recheck()
             return
         }
 
@@ -658,7 +681,6 @@ class G7BluetoothManager: NSObject {
     }
 }
 
-
 extension G7BluetoothManager: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         dispatchPrecondition(condition: .onQueue(managerQueue))
@@ -822,7 +844,6 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
     }
 }
 
-
 extension G7BluetoothManager: G7PeripheralManagerDelegate {
     func peripheralManager(_ manager: G7PeripheralManager, didReadRSSI RSSI: NSNumber, error: Error?) {
         delegate?.bluetoothManager(self, peripheralManager: manager, didReadRSSI: RSSI, error: error)
@@ -850,7 +871,7 @@ extension G7BluetoothManager: G7PeripheralManagerDelegate {
         case .control?:
             self.delegate?.bluetoothManager(self, peripheralManager: manager, didReceiveControlResponse: value)
         case .backfill?:
-            self.delegate?.bluetoothManager(self, didReceiveBackfillResponse: value)
+            self.delegate?.bluetoothManager(self, peripheralManager: manager, didReceiveBackfillResponse: value)
         case .authentication?:
             self.delegate?.bluetoothManager(self, peripheralManager: manager, didReceiveAuthenticationResponse: value)
         }

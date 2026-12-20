@@ -135,6 +135,9 @@ public struct G7CGMManagerState: RawRepresentable, Equatable {
     /// The user wants the watch to read this sensor itself (the Read on Apple Watch setting).
     var watchDirectReadEnabled = false
 
+    /// A sensor paired while this one still reads, followed alongside until it has warmed up.
+    public var nextSensor: G7NextSensor?
+
     init() {
     }
 
@@ -196,10 +199,15 @@ public struct G7CGMManagerState: RawRepresentable, Equatable {
         self.suspectedSessionEndAt = rawValue["suspectedSessionEndAt"] as? Date
         self.configuredByAnotherController = rawValue["configuredByAnotherController"] as? Bool ?? false
         self.watchDirectReadEnabled = rawValue["watchDirectReadEnabled"] as? Bool ?? false
+        self.nextSensor = (rawValue["nextSensor"] as? G7NextSensor.RawValue).flatMap(G7NextSensor.init(rawValue:))
         // A manager passed its configuration reads directly: there is no session to eavesdrop on.
         // Without a code it stands down until a new configuration brings one.
         if configuredByAnotherController {
             self.sessionMode = .direct
+            // Trio: always the secondary (watch) slot, as the fork had it. The fork worked the slot out from this
+            // flag and never saved it, so a watch session saved by the fork restored as .phone, took the phone's
+            // slot and was turned away by the sensor at every connection (1 November, 18:53 to 19:09).
+            self.displayType = .watch
         }
     }
 
@@ -243,6 +251,7 @@ public struct G7CGMManagerState: RawRepresentable, Equatable {
         rawValue["shareLastError"] = shareLastError
         rawValue["shareLastErrorAt"] = shareLastErrorAt
         rawValue["suspectedSessionEndAt"] = suspectedSessionEndAt
+        rawValue["nextSensor"] = nextSensor?.rawValue
         if watchDirectReadEnabled {
             rawValue["watchDirectReadEnabled"] = true
         }
@@ -250,6 +259,72 @@ public struct G7CGMManagerState: RawRepresentable, Equatable {
             rawValue["configuredByAnotherController"] = true
         }
         return rawValue
+    }
+}
+
+/// A sensor paired while the current one still reads. A standby session follows it through its
+/// warm-up; its first reliable reading switches the session over, so readings never pause.
+public struct G7NextSensor: RawRepresentable, Equatable {
+    public typealias RawValue = [String: Any]
+
+    public var sensorID: String
+    public var pairingCode: String
+    public var sharedKey: Data?
+    public var peripheralIdentifier: UUID?
+    public var authenticity: G7SensorAuthenticity
+    public var pairedAt: Date
+    /// From the standby's readings.
+    public var activatedAt: Date?
+    public var latestReading: G7GlucoseMessage?
+    /// When it first reported a failure. The user decides whether to discard it.
+    public var failedAt: Date?
+
+    init(sensorID: String, pairingCode: String, sharedKey: Data?, peripheralIdentifier: UUID?, authenticity: G7SensorAuthenticity, pairedAt: Date) {
+        self.sensorID = sensorID
+        self.pairingCode = pairingCode
+        self.sharedKey = sharedKey
+        self.peripheralIdentifier = peripheralIdentifier
+        self.authenticity = authenticity
+        self.pairedAt = pairedAt
+    }
+
+    public init?(rawValue: RawValue) {
+        guard let sensorID = rawValue["sensorID"] as? String,
+              let pairingCode = rawValue["pairingCode"] as? String,
+              let pairedAt = rawValue["pairedAt"] as? Date
+        else {
+            return nil
+        }
+        self.init(
+            sensorID: sensorID,
+            pairingCode: pairingCode,
+            sharedKey: rawValue["sharedKey"] as? Data,
+            peripheralIdentifier: (rawValue["peripheralIdentifier"] as? String).flatMap(UUID.init(uuidString:)),
+            authenticity: (rawValue["authenticity"] as? String).flatMap(G7SensorAuthenticity.init(rawValue:)) ?? .unverified,
+            pairedAt: pairedAt
+        )
+        activatedAt = rawValue["activatedAt"] as? Date
+        latestReading = (rawValue["latestReading"] as? Data).flatMap(G7GlucoseMessage.init(data:))
+        failedAt = rawValue["failedAt"] as? Date
+    }
+
+    public var rawValue: RawValue {
+        var raw: RawValue = [
+            "sensorID": sensorID,
+            "pairingCode": pairingCode,
+            "authenticity": authenticity.rawValue,
+            "pairedAt": pairedAt,
+        ]
+        raw["sharedKey"] = sharedKey
+        raw["peripheralIdentifier"] = peripheralIdentifier?.uuidString
+        raw["activatedAt"] = activatedAt
+        raw["latestReading"] = latestReading?.data
+        raw["failedAt"] = failedAt
+        return raw
+    }
+
+    var credentials: G7SensorCredentials {
+        G7SensorCredentials(sensorID: sensorID, pairingCode: pairingCode, sharedKey: sharedKey, peripheralIdentifier: peripheralIdentifier)
     }
 }
 
@@ -265,7 +340,18 @@ extension G7CGMManagerState {
     }
 
     /// Another controller's shared state as a manager of its own, reading directly.
-    static func adopted(from shared: RawValue) -> G7CGMManagerState {
+    /// This controller's own bond with the sensor: the key from pairing and its Bluetooth handle. Never in the
+    /// export; the host keeps it between adopts so a new loan of the same sensor needs no pairing.
+    var localState: [String: Any]? {
+        guard let sensorID, let sharedKey else {
+            return nil
+        }
+        var local: [String: Any] = ["sensorID": sensorID, "sharedKey": sharedKey]
+        local["peripheralIdentifier"] = peripheralIdentifier?.uuidString
+        return local
+    }
+
+    static func adopted(from shared: RawValue, localState: [String: Any]? = nil) -> G7CGMManagerState {
         let passed = G7CGMManagerState(rawValue: shared)
         var state = G7CGMManagerState()
         state.sensorID = passed.sensorID
@@ -276,6 +362,10 @@ extension G7CGMManagerState {
         state.configuredByAnotherController = true
         // The secondary (watch) slot, so it never takes the slot of the controller that passed it.
         state.displayType = .watch
+        if let localState, let sensorID = state.sensorID, localState["sensorID"] as? String == sensorID {
+            state.sharedKey = localState["sharedKey"] as? Data
+            state.peripheralIdentifier = (localState["peripheralIdentifier"] as? String).flatMap(UUID.init(uuidString:))
+        }
         return state
     }
 }
