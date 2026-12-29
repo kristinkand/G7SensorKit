@@ -33,6 +33,10 @@ final class G7WatchAcquisition: G7AcquisitionArm {
     static let refusalBackoffSeconds: TimeInterval = 30
     /// A didFailToConnect this soon after the call is the daemon declining the request itself.
     static let synchronousRefusalWindow: TimeInterval = 2
+    /// Trio: a sensor the pass found links within seconds. Without a link by then the pass ends, so a fresh request
+    /// stands for the sensor's next reading: on 28 December (20:36:50 and 21:02:50, a weak signal) the request made
+    /// on discovery never linked and the pass kept it to its cap, past the next burst (20:40:51, 21:05:51).
+    static let foundLinkWait: TimeInterval = 60
 
     /// How long the hold keeps the process, counted from link-up; never below half a second.
     static func holdWait(sinceLinkUp: TimeInterval) -> TimeInterval {
@@ -168,6 +172,19 @@ final class G7WatchAcquisition: G7AcquisitionArm {
 
     func found(_ peripheral: CBPeripheral) {
         lodge(peripheral, why: "adopted on discovery")   // handles .connecting/.connected/no-code
+        guard bootstrapPass else { return }
+        let id = peripheral.identifier
+        let started = epoch
+        let startedPass = lastBootstrapAt
+        queue.asyncAfter(deadline: .now() + G7WatchAcquisition.foundLinkWait) { [weak self] in
+            guard let self, self.epoch == started, self.bootstrapPass, self.lastBootstrapAt == startedPass,
+                  let p = self.central.retrievePeripherals(withIdentifiers: [id]).first, p.state != .connected
+            else { return }
+            self.endBootstrapPass(reason: String(
+                format: "found the sensor %.0f s ago, no link (state %d) — a fresh request for its next reading",
+                G7WatchAcquisition.foundLinkWait, p.state.rawValue
+            ))
+        }
     }
 
     func connected(_ peripheral: CBPeripheral) {
