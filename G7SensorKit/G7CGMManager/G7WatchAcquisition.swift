@@ -26,6 +26,11 @@ final class G7WatchAcquisition: G7AcquisitionArm {
     static let tailClearanceSeconds: TimeInterval = 35
     /// The sensor's own cadence: one reading every 300 s.
     static let period: TimeInterval = 300
+    /// Trio: how long after the next burst's time a reading may still come before the request counts as lost.
+    static let burstUnreadGrace: TimeInterval = 20
+    /// Trio: a request this young is left alone: it may be one just put in, and an unread sensor tries again about
+    /// every 60 s, so it gets at least one try. Also keeps an absent sensor from being asked anew at every wake.
+    static let freshLodge: TimeInterval = 90
     static let missedBurstsBeforeBootstrap = 3
     /// One full window plus jitter: a scan pass that cannot span a burst proves nothing.
     static let bootstrapScanCap: TimeInterval = 330
@@ -142,12 +147,29 @@ final class G7WatchAcquisition: G7AcquisitionArm {
         // Trio: a request that stood through a whole burst without a link is lost, not waiting: on 26 October
         // (02:21 to 02:35, Extended Untethered Mode) one stood 14 minutes while each wake found it "lodged" and left it.
         // Renewed at the next wake after a missed burst; the watch's own reader does the same (Trio f18265694).
+        // Trio, 30 December: also as soon as a burst went by unread, not only a whole period after the lodge. The
+        // watch's session wake comes 5.5 min after a reading (as Dan's Trio on Watch does), just past the next burst;
+        // a request lodged after a reading was only about 295 s old then, short of the 390 s, so it stood on. On 29
+        // December the requests were found lost only 442 to 552 s after their lodge, each time after 2 or 3 bursts.
         if lodged, !holdPending, let at = lodgedAt,
-           Date().timeIntervalSince(at) > G7WatchAcquisition.period + 90,
            let peripheral = manager.activePeripheral, peripheral.state != .connected
         {
-            renewStaleRequest(peripheral, after: Date().timeIntervalSince(at))
-            return
+            let lodgedFor = Date().timeIntervalSince(at)
+            let unreadFor = lastReadingAt.map { Date().timeIntervalSince($0) } ?? lodgedFor
+            // three bursts missed: scan() cancels the request and starts the scan pass for a stale identifier,
+            // which a renew at every wake would otherwise keep from ever starting
+            let reference = [lastReadingAt, lastBootstrapAt, startedAt].compactMap { $0 }.max()
+            if G7WatchAcquisition.missedBursts(since: reference) >= G7WatchAcquisition.missedBurstsBeforeBootstrap {
+                scan()
+                return
+            }
+            if lodgedFor > G7WatchAcquisition.period + 90
+                || (unreadFor > G7WatchAcquisition.period + G7WatchAcquisition.burstUnreadGrace
+                    && lodgedFor > G7WatchAcquisition.freshLodge)
+            {
+                renewStaleRequest(peripheral, after: lodgedFor)
+                return
+            }
         }
         scan()
     }
