@@ -60,7 +60,7 @@ public class G7CGMManager: CGMManager {
 
         if oldValue != newValue {
             delegate.notify { delegate in
-                delegate?.cgmManagerDidUpdateState(self)
+                await delegate?.cgmManagerDidUpdateState(self)
                 delegate?.cgmManager(self, didUpdate: self.cgmManagerStatus)
             }
 
@@ -141,21 +141,15 @@ public class G7CGMManager: CGMManager {
     /// What status observers were last told: they hear only of a change.
     private let lockedReportedStatus = Locked<(status: CGMManagerStatus, searching: Bool, note: String?)?>(nil)
 
+    /// When each delivery still waiting on Loop was handed over, oldest first.
+    private let lockedReadingsAwaitingLoop = Locked<[Date]>([])
+
     public weak var cgmManagerDelegate: CGMManagerDelegate? {
         get {
             return delegate.delegate
         }
         set {
             delegate.delegate = newValue
-        }
-    }
-
-    public var delegateQueue: DispatchQueue! {
-        get {
-            return delegate.queue
-        }
-        set {
-            delegate.queue = newValue
         }
     }
 
@@ -258,11 +252,16 @@ public class G7CGMManager: CGMManager {
 
     public var lifecycleState: G7SensorLifecycleState {
         if state.sensorID == nil {
+            // A failed sensor is let go so its replacement can be found, but the
+            // failure stays the status until a new sensor is adopted or paired.
+            let failedSensorNotReplaced = state.sensorFailedAlertIssuedFor != nil
             guard state.sessionMode == .direct else {
-                return .searching
+                return failedSensorNotReplaced ? .failed : .searching
             }
-            let canAuthenticate = state.sharedKey != nil || state.pairingCode != nil
-            return canAuthenticate ? .connecting : .unpaired
+            if state.sharedKey != nil || state.pairingCode != nil {
+                return .connecting
+            }
+            return failedSensorNotReplaced ? .failed : .unpaired
         }
         if let sensorEndsAt = sensorEndsAt, sensorEndsAt.timeIntervalSinceNow < 0 {
             return .expired
@@ -342,8 +341,8 @@ public class G7CGMManager: CGMManager {
         }
     }
 
-    /// DeviceConfigurationSharing: read the sensor another controller follows, directly.
-    public required convenience init?(adopting configuration: SharedDeviceConfiguration, localState: [String: Any]?) {
+    /// PluginConfigurationSharing: read the sensor another controller follows, directly.
+    public required convenience init?(adopting configuration: SharedPluginConfiguration, localState: [String: Any]?) {
         let state = G7CGMManagerState.adopted(from: configuration.state, localState: localState)
         self.init(adopted: state, sensor: G7Sensor(mode: .direct, credentials: state.sensorCredentials,
                                                    displayType: state.displayType))
@@ -569,6 +568,9 @@ public class G7CGMManager: CGMManager {
             "previousSensor: \(String(describing: state.previousSensor?.rawValue))",
             "calibrationAdviceSeen: \(state.calibrationAdviceSeen)",
             "nextSensor: \(state.nextSensor.map { "\($0.sensorID) paired \($0.pairedAt), activated \(String(describing: $0.activatedAt))" } ?? "none")",
+            sensor.bluetoothManager.managerActivity.summary,
+            sensor.bluetoothManager.peripheralActivitySummary,
+            "readingsAwaitingLoop: \(lockedReadingsAwaitingLoop.value)",
         ]
         return lines.joined(separator: "\n")
     }
@@ -624,7 +626,7 @@ public class G7CGMManager: CGMManager {
     private func retractNextSensorFailedAlert() {
         let identifier = nextSensorFailedAlertIdentifier
         delegate.notify { delegate in
-            Task { await delegate?.retractAlert(identifier: identifier) }
+            await delegate?.retractAlert(identifier: identifier)
         }
     }
 
@@ -739,7 +741,7 @@ public class G7CGMManager: CGMManager {
                 acknowledgeActionButtonLabel: LocalizedString("OK", comment: "Alert acknowledgment button label"))
             let alert = Alert(identifier: nextSensorFailedAlertIdentifier, foregroundContent: content, backgroundContent: content, trigger: .immediate)
             delegate.notify { delegate in
-                Task { await delegate?.issueAlert(alert) }
+                await delegate?.issueAlert(alert)
             }
             return
         }
@@ -842,8 +844,15 @@ public class G7CGMManager: CGMManager {
     }
 
     private func updateDelegate(with result: CGMReadingResult) {
-        delegateQueue?.async {
-            self.cgmManagerDelegate?.cgmManager(self, hasNew: result)
+        let handedOver = Date()
+        _ = lockedReadingsAwaitingLoop.mutate { $0.append(handedOver) }
+        delegate.notify { delegate in
+            await delegate?.cgmManager(self, hasNew: result)
+            _ = self.lockedReadingsAwaitingLoop.mutate { if !$0.isEmpty { $0.removeFirst() } }
+            let took = Date().timeIntervalSince(handedOver)
+            if took >= 10 {
+                self.logDeviceCommunication(String(format: "Loop took %.1f s to accept readings handed over at %@", took, String(describing: handedOver)), type: .connection)
+            }
         }
     }
 }
@@ -934,7 +943,7 @@ extension G7CGMManager {
             warmupPeriod: warmupDuration
         )
         delegate.notify { delegate in
-            delegate?.cgmManager(self, hasNew: [event])
+            await delegate?.cgmManager(self, hasNew: [event])
         }
         mutateState { state in
             state.sensorStartPendingFor = nil
@@ -969,7 +978,7 @@ extension G7CGMManager {
             error: CgmEventError(code: issue, isFatal: message.algorithmState.sensorFailed)
         )
         delegate.notify { delegate in
-            delegate?.cgmManager(self, hasNew: [event])
+            await delegate?.cgmManager(self, hasNew: [event])
         }
     }
 
@@ -989,7 +998,7 @@ extension G7CGMManager {
             failureMessage: failureMessage
         )
         delegate.notify { delegate in
-            delegate?.cgmManager(self, hasNew: [event])
+            await delegate?.cgmManager(self, hasNew: [event])
         }
         mutateState { state in
             state.sensorEndRecordedFor = sensorID
@@ -1007,18 +1016,14 @@ extension G7CGMManager {
             logDeviceCommunication("Issuing alert \(alert.rawValue)", type: .connection)
         }
         delegate.notify { delegate in
-            Task {
-                await delegate?.issueAlert(loopAlert)
-            }
+            await delegate?.issueAlert(loopAlert)
         }
     }
 
     private func retractLifecycleAlert(_ alert: G7LifecycleAlert) {
         let identifier = alert.identifier(managerIdentifier: pluginIdentifier)
         delegate.notify { delegate in
-            Task {
-                await delegate?.retractAlert(identifier: identifier)
-            }
+            await delegate?.retractAlert(identifier: identifier)
         }
     }
 
@@ -1151,7 +1156,7 @@ extension G7CGMManager: G7SensorDelegate {
                 let alert = Alert(identifier: Alert.Identifier(managerIdentifier: pluginIdentifier, alertIdentifier: "directRead.codeNeeded"),
                                   foregroundContent: content, backgroundContent: content, trigger: .immediate)
                 delegate.notify { delegate in
-                    Task { await delegate?.issueAlert(alert) }
+                    await delegate?.issueAlert(alert)
                 }
             }
         }
@@ -1764,8 +1769,8 @@ extension G7GlucoseMessage: GlucoseDisplayable {
 }
 
 extension G7CGMManager: ShareableDeviceControl {
-    public func exportConfiguration() -> SharedDeviceConfiguration {
-        SharedDeviceConfiguration(managerIdentifier: pluginIdentifier, asOf: Date(), state: state.sharedState)
+    public func exportConfiguration() -> SharedPluginConfiguration {
+        SharedPluginConfiguration(managerIdentifier: pluginIdentifier, asOf: Date(), state: state.sharedState)
     }
 
     /// The user's Read on Apple Watch setting.
@@ -1776,7 +1781,7 @@ extension G7CGMManager: ShareableDeviceControl {
     /// The controller that passed this manager its configuration moved to a different sensor or code:
     /// take it on here, as a pairing does on the phone, keeping the session and its central.
     /// A manager the user set up on this device keeps its own sensor.
-    public func adoptConfiguration(_ configuration: SharedDeviceConfiguration) {
+    public func adoptConfiguration(_ configuration: SharedPluginConfiguration) {
         guard state.configuredByAnotherController else { return }
         cancelSuspectedSessionEndScan()
         let newState = mutateState { state in
