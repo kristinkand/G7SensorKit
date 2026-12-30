@@ -33,10 +33,13 @@ final class G7WatchAcquisition: G7AcquisitionArm {
     static let refusalBackoffSeconds: TimeInterval = 30
     /// A didFailToConnect this soon after the call is the daemon declining the request itself.
     static let synchronousRefusalWindow: TimeInterval = 2
-    /// Trio: a sensor the pass found links within seconds. Without a link by then the pass ends, so a fresh request
-    /// stands for the sensor's next reading: on 28 December (20:36:50 and 21:02:50, a weak signal) the request made
-    /// on discovery never linked and the pass kept it to its cap, past the next burst (20:40:51, 21:05:51).
-    static let foundLinkWait: TimeInterval = 60
+    /// Trio: a sensor the pass found links within seconds, or at its next try: unread, the sensor advertises again
+    /// about every 60 s (29 December, 14:10:50 found, linked 14:11:51). Without a link by then the pass ends, so a
+    /// fresh request stands for its tries after: on 28 December (20:36:50 and 21:02:50, a weak signal) the request
+    /// made on discovery never linked and the pass kept it to its cap, past the next burst (20:40:51, 21:05:51).
+    /// 75 s, between two tries: at 60 s the wait raced the sensor's next try (29 December, 4 of 5 passes ended 0-4 s
+    /// after it), and the fresh request, lodged about 35 s after the pass ends, is in time for the try at 120 s.
+    static let foundLinkWait: TimeInterval = 75
 
     /// How long the hold keeps the process, counted from link-up; never below half a second.
     static func holdWait(sinceLinkUp: TimeInterval) -> TimeInterval {
