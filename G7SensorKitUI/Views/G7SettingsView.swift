@@ -351,7 +351,9 @@ struct G7SettingsView: View {
                                 ? LocalizedString("%1$@ failed", comment: "Next sensor row value after it reported a failure (1: sensor name)")
                                 : next.latestReading?.algorithmState.isInWarmup == true
                                 ? LocalizedString("%1$@ warming up", comment: "Next sensor row value while it warms up (1: sensor name)")
-                                : LocalizedString("%1$@ takes over once warmed up", comment: "Next sensor row value before its first reading (1: sensor name)"),
+                                : next.latestReading?.hasReliableGlucose == true
+                                ? "%1$@ · " + viewModel.nextSensorGlucoseString
+                                : "%1$@ waiting for a reading",
                             next.sensorID
                         )
                     )

@@ -126,6 +126,22 @@ public class G7CGMManager: CGMManager {
     /// The session following `state.nextSensor` through its warm-up, on a central of its own.
     private let lockedStandby = Locked<(sensor: G7Sensor, listener: G7StandbyListener)?>(nil)
 
+    /// Reliable readings of the next sensor not yet handed to the host.
+    private let lockedNextSensorReadings = Locked<[(date: Date, glucose: UInt16)]>([])
+
+    /// Next-sensor readings in a row that arrived while the current sensor was silent. On the delegate queue.
+    private var nextReadingsWhileSilent = 0
+
+    /// Hands over, once, the next sensor's reliable readings, each with its date and value in mg/dL.
+    public func takeNextSensorReadings() -> [(date: Date, glucose: UInt16)] {
+        var taken: [(date: Date, glucose: UInt16)] = []
+        _ = lockedNextSensorReadings.mutate { pending in
+            taken = pending
+            pending = []
+        }
+        return taken
+    }
+
     /// Factory seam: tests substitute a central without the restore identifier.
     var makeStandbyBluetoothManager: () -> G7BluetoothManager = {
         G7BluetoothManager(restoreIdentifier: G7BluetoothManager.sessionRestoreIdentifier + ".next")
@@ -731,11 +747,16 @@ public class G7CGMManager: CGMManager {
         standby.bluetoothManager.delegate = nil
     }
 
-    /// The next sensor's reading, on the session's delegate queue. The first reliable one switches.
+    /// The next sensor's reading, on the session's delegate queue. It waits beside the current one until the
+    /// user stops that, and takes over by itself only when the current one no longer delivers.
     func standby(_ standby: G7Sensor, didRead message: G7GlucoseMessage) {
         guard var next = state.nextSensor, lockedStandby.value?.sensor === standby else { return }
         next.activatedAt = standby.activationDate ?? next.activatedAt
         next.latestReading = message
+        if message.hasReliableGlucose, !message.glucoseIsDisplayOnly, let glucose = message.glucose, let activatedAt = next.activatedAt {
+            let date = activatedAt.addingTimeInterval(TimeInterval(message.glucoseTimestamp))
+            keepNextSensorReadings([(date, glucose)])
+        }
         mutateState { $0.nextSensor = next }
 
         // A failed next sensor is the user's to discard: told once, never switched to.
@@ -757,8 +778,33 @@ public class G7CGMManager: CGMManager {
             logDeviceCommunication("Next sensor \(next.sensorID): \(message.algorithmState); staying with \(state.sensorID ?? "the current sensor").", type: .receive)
             return
         }
-        logDeviceCommunication("Next sensor \(next.sensorID) has warmed up; switching to it.", type: .connection)
+        let silent = -(state.latestReadingTimestamp?.timeIntervalSinceNow ?? -.infinity) > .minutes(20)
+        nextReadingsWhileSilent = silent ? nextReadingsWhileSilent + 1 : 0
+        if currentSensorStillReads, nextReadingsWhileSilent < 3 {
+            logDeviceCommunication("Next sensor \(next.sensorID) is ready; staying with \(state.sensorID ?? "the current sensor") until it is stopped.", type: .receive)
+            return
+        }
+        logDeviceCommunication("The current sensor no longer reads; switching to the next sensor \(next.sensorID).", type: .connection)
         forgetSensor(reason: .replaced, nextSensorReading: message)
+    }
+
+    func standby(_ standby: G7Sensor, didReadBackfill backfill: [G7BackfillMessage]) {
+        guard lockedStandby.value?.sensor === standby, let activatedAt = standby.activationDate else { return }
+        let readings = backfill.compactMap { entry -> (date: Date, glucose: UInt16)? in
+            guard let glucose = entry.glucose, entry.hasReliableGlucose, !entry.glucoseIsDisplayOnly else { return nil }
+            return (activatedAt.addingTimeInterval(TimeInterval(entry.timestamp)), glucose)
+        }
+        keepNextSensorReadings(readings)
+    }
+
+    /// Keeps the next sensor's readings for the host, the last 24 hours only: a host that never takes them (the
+    /// watch, which doesn't upload them) doesn't collect them without end.
+    private func keepNextSensorReadings(_ readings: [(date: Date, glucose: UInt16)]) {
+        let cutoff = Date().addingTimeInterval(-.hours(24))
+        _ = lockedNextSensorReadings.mutate { pending in
+            pending.append(contentsOf: readings)
+            pending.removeAll { $0.date < cutoff }
+        }
     }
 
     /// A key the next sensor's handshake produced, or nil when it refused the stored one.
@@ -771,6 +817,8 @@ public class G7CGMManager: CGMManager {
     /// before that the session learns it from the first reading, as after any pairing.
     private func adoptNextSensor(_ next: G7NextSensor, reading: G7GlucoseMessage?) {
         stopStandby()
+        nextReadingsWhileSilent = 0
+        let lastReadingDate = state.latestReadingTimestamp
         let firstReading = reading.flatMap { $0.hasReliableGlucose ? $0 : nil }
         let known = next.activatedAt != nil
         logDeviceCommunication("Switching to the next sensor \(next.sensorID).", type: .connection)
@@ -809,6 +857,8 @@ public class G7CGMManager: CGMManager {
         sensor.bluetoothManager.forgetPeripheral()
         sensor.reconfigure(mode: .direct, credentials: newState.sensorCredentials)
         sensor.activationDate = next.activatedAt
+        // Backfill covers only the time since the outgoing sensor's last reading.
+        sensor.latestReadingDate = lastReadingDate
         recordPendingSensorStart()
         scheduleSessionTimedAlerts()
         if let firstReading {
@@ -1832,7 +1882,9 @@ final class G7StandbyListener: G7SensorDelegate {
     func sensor(_ sensor: G7Sensor, log message: String, type: DeviceLogEntryType) { log(message, type: type) }
     func sensorDisconnected(_ sensor: G7Sensor, suspectedEndOfSession: Bool) {}
     func sensor(_ sensor: G7Sensor, logComms comms: String) {}
-    func sensor(_ sensor: G7Sensor, didReadBackfill backfill: [G7BackfillMessage]) {}
+    func sensor(_ sensor: G7Sensor, didReadBackfill backfill: [G7BackfillMessage]) {
+        manager?.standby(sensor, didReadBackfill: backfill)
+    }
     func sensor(_ sensor: G7Sensor, didReceive extendedVersion: ExtendedVersionMessage) {}
     func sensor(_ sensor: G7Sensor, didReceive transmitterVersion: TransmitterVersionMessage) {}
     func sensor(_ sensor: G7Sensor, didReceiveCalibrationResponse response: G7CalibrateRxMessage) {}
